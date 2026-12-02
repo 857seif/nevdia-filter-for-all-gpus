@@ -1,5 +1,3 @@
-//! AMD via ADL (atiadlxx.dll) — saturation control
-
 use super::controller::VibranceController;
 use log::{debug, info, warn};
 use std::ffi::c_void;
@@ -79,12 +77,10 @@ pub struct AmdController {
 }
 
 impl AmdController {
-    /// The ADL FFI probe is opt-in until it has been validated against the
-    /// user's exact Radeon driver/runtime. A malformed or incompatible ADL
-    /// call can terminate the process outside Rust's panic handling.
+
     pub fn try_create() -> Result<Option<Self>, String> {
-        if std::env::var("AETHER_ENABLE_UNSAFE_ADL").as_deref() != Ok("1") {
-            info!("AMD ADL probe skipped (safe mode); using the software color layer. Set AETHER_ENABLE_UNSAFE_ADL=1 only for ADL diagnostics.");
+        if std::env::var("GAME_FILTER_ENABLE_UNSAFE_ADL").as_deref() != Ok("1") {
+            info!("AMD ADL probe skipped (safe mode); using the software color layer. Set GAME_FILTER_ENABLE_UNSAFE_ADL=1 only for ADL diagnostics.");
             return Ok(None);
         }
         Self::try_create_adl()

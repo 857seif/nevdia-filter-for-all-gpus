@@ -50,7 +50,7 @@ internal static class Program
                 return 0;
             }
 
-            Console.Error.WriteLine("Usage: AetherIntelBridge.exe [--probe|--get|--set <percent>]");
+            Console.Error.WriteLine("Usage: GameFilterIntelBridge.exe [--probe|--get|--set <percent>]");
             return 1;
         }
         catch (Exception ex)
@@ -60,7 +60,6 @@ internal static class Program
         }
     }
 
-    // C# 5-compatible holders used for out parameters in --get.
     private static object handlerDevicesDummy;
     private static uint[] targetDummy;
 

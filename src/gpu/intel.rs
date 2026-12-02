@@ -1,6 +1,3 @@
-//! Intel DataHandler backend, using the same driver COM implementation as VibranceGoggles.
-//! The small .NET Framework bridge is built with bridge/build-bridge.bat and placed beside Aether.
-
 use super::controller::VibranceController;
 use log::{debug, warn};
 use std::path::PathBuf;
@@ -17,7 +14,7 @@ pub struct IntelController {
 impl IntelController {
     pub fn try_create() -> Result<Option<Self>, String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let bridge = exe.parent().unwrap_or(std::path::Path::new(".")).join("AetherIntelBridge.exe");
+        let bridge = exe.parent().unwrap_or(std::path::Path::new(".")).join("GameFilterIntelBridge.exe");
         if !bridge.exists() {
             debug!("Intel bridge missing: {}", bridge.display());
             return Ok(None);

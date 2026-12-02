@@ -1,17 +1,4 @@
 #![cfg(windows)]
-//! Video color enhancement via the Windows D3D11 Video Processor.
-//!
-//! # Architecture
-//! ```
-//! DXGI Desktop Duplication ──► D3D11 VideoProcessor (Brightness/Contrast/Saturation/Hue)
-//!                                        ↓
-//!                          Overlay Window (Topmost, Layered, WS_EX_TRANSPARENT)
-//! ```
-//!
-//! # Limitations
-//! - Requires Windows 8+ (DXGI 1.2).
-//! - Protected / DRM content → black frame.
-//! - Hardware filter caps depend on GPU driver.
 
 use crate::effects::EffectProfile;
 use log::{info, warn};
@@ -60,8 +47,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{Interface, PCWSTR};
 
-// ─── Filter range helpers ─────────────────────────────────────────────────────
-
 fn map_filter(value_pct: i32, min: i32, max: i32, neutral: i32) -> i32 {
     if value_pct == 100 {
         return neutral;
@@ -76,15 +61,11 @@ fn map_filter(value_pct: i32, min: i32, max: i32, neutral: i32) -> i32 {
     .clamp(min, max)
 }
 
-// ─── Shared state ─────────────────────────────────────────────────────────────
-
 #[derive(Default)]
 struct VideoState {
     running: bool,
     profile: EffectProfile,
 }
-
-// ─── VideoColorLayer ──────────────────────────────────────────────────────────
 
 pub struct VideoColorLayer {
     available: bool,
@@ -151,8 +132,6 @@ impl Drop for VideoColorLayer {
     }
 }
 
-// ─── Capability probe ─────────────────────────────────────────────────────────
-
 fn probe_d3d11_video() -> bool {
     unsafe {
         let mut device: Option<ID3D11Device> = None;
@@ -179,8 +158,6 @@ fn probe_d3d11_video() -> bool {
     }
 }
 
-// ─── Background render loop ───────────────────────────────────────────────────
-
 fn run_video_loop(state: Arc<Mutex<VideoState>>, stop: Arc<AtomicBool>) {
     if let Err(e) = try_run_video_loop(&state, &stop) {
         warn!("Video render loop exited: {e}");
@@ -193,7 +170,7 @@ fn try_run_video_loop(
     stop: &Arc<AtomicBool>,
 ) -> Result<(), String> {
     unsafe {
-        // ── D3D11 device ──────────────────────────────────────────────────
+
         let mut device_opt: Option<ID3D11Device> = None;
         let mut ctx_opt: Option<ID3D11DeviceContext> = None;
         D3D11CreateDevice(
@@ -216,7 +193,6 @@ fn try_run_video_loop(
         let video_ctx: ID3D11VideoContext =
             ctx.cast().map_err(|e: windows_core::Error| e.to_string())?;
 
-        // ── Discover primary output size ──────────────────────────────────
         let factory: IDXGIFactory1 =
             CreateDXGIFactory1().map_err(|e| format!("CreateDXGIFactory1: {e}"))?;
         let adapter = factory
@@ -229,18 +205,15 @@ fn try_run_video_loop(
         let width = (desc.DesktopCoordinates.right - desc.DesktopCoordinates.left) as u32;
         let height = (desc.DesktopCoordinates.bottom - desc.DesktopCoordinates.top) as u32;
 
-        // ── Desktop Duplication ───────────────────────────────────────────
         let output1: IDXGIOutput1 =
             output.cast().map_err(|e: windows_core::Error| e.to_string())?;
         let duplication = output1
             .DuplicateOutput(&device)
             .map_err(|e| format!("DuplicateOutput: {e}"))?;
 
-        // ── Create overlay window ─────────────────────────────────────────
         let hwnd = create_overlay_window(width, height)
             .ok_or_else(|| "Failed to create overlay window".to_string())?;
 
-        // ── Swap chain on the overlay window ──────────────────────────────
         let swap_desc = DXGI_SWAP_CHAIN_DESC {
             BufferDesc: DXGI_MODE_DESC {
                 Width: width,
@@ -264,7 +237,6 @@ fn try_run_video_loop(
             .map_err(|e| format!("CreateSwapChain: {e}"))?;
         let swap = swap_opt.ok_or("no swapchain")?;
 
-        // ── D3D11 Video Processor ─────────────────────────────────────────
         let content_desc = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
             InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
             InputWidth: width,
@@ -281,7 +253,6 @@ fn try_run_video_loop(
             .CreateVideoProcessor(&enumerator, 0)
             .map_err(|e| format!("CreateVideoProcessor: {e}"))?;
 
-        // Check which filters are supported
         let mut caps = Default::default();
         enumerator.GetVideoProcessorCaps(&mut caps);
         let f = caps.FilterCaps;
@@ -301,25 +272,21 @@ fn try_run_video_loop(
             enumerator.GetVideoProcessorFilterRange(D3D11_VIDEO_PROCESSOR_FILTER_SATURATION).ok()
         } else { None };
 
-        // Color space
         let color_space = D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 0 };
         video_ctx.VideoProcessorSetStreamColorSpace(&processor, 0, &color_space);
         video_ctx.VideoProcessorSetOutputColorSpace(&processor, &color_space);
 
         let mut last_profile = EffectProfile::neutral();
 
-        // ── Main loop ─────────────────────────────────────────────────────
         loop {
             if stop.load(Ordering::Relaxed) { break; }
 
-            // Pump window messages
             let mut msg = MSG::default();
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 if msg.message == WM_QUIT { stop.store(true, Ordering::Relaxed); break; }
                 DispatchMessageW(&msg);
             }
 
-            // Update filters if profile changed
             let profile = state.lock().unwrap().profile.clone();
             if profile != last_profile {
                 if let Some(ref r) = bri_range {
@@ -337,7 +304,6 @@ fn try_run_video_loop(
                 last_profile = profile.clone();
             }
 
-            // Acquire next frame
             let mut frame_info = Default::default();
             let mut resource_opt = None;
             if duplication.AcquireNextFrame(16, &mut frame_info, &mut resource_opt).is_err() {
@@ -348,7 +314,6 @@ fn try_run_video_loop(
                 None => { let _ = duplication.ReleaseFrame(); continue; }
             };
 
-            // Input texture
             let tex: windows::Win32::Graphics::Direct3D11::ID3D11Texture2D =
                 match resource.cast() {
                     Ok(t) => t,
@@ -374,7 +339,6 @@ fn try_run_video_loop(
                 None => { let _ = duplication.ReleaseFrame(); continue; }
             };
 
-            // Output back-buffer
             let back_buf: windows::Win32::Graphics::Direct3D11::ID3D11Texture2D =
                 match swap.GetBuffer(0) {
                     Ok(b) => b,
@@ -398,7 +362,6 @@ fn try_run_video_loop(
                 None => { let _ = duplication.ReleaseFrame(); continue; }
             };
 
-            // Build stream descriptor
             let stream = D3D11_VIDEO_PROCESSOR_STREAM {
                 Enable: BOOL(1),
                 OutputIndex: 0,
@@ -423,10 +386,8 @@ fn try_run_video_loop(
     }
 }
 
-// ─── Overlay window ───────────────────────────────────────────────────────────
-
 unsafe fn create_overlay_window(width: u32, height: u32) -> Option<HWND> {
-    // UTF-16 strings — NUL-terminated manually
+
     const CLASS_NAME: &[u16] = &[
         b'A' as u16, b'e' as u16, b't' as u16, b'h' as u16, b'e' as u16,
         b'r' as u16, b'V' as u16, b'i' as u16, b'd' as u16, b'e' as u16,
@@ -477,8 +438,6 @@ unsafe fn create_overlay_window(width: u32, height: u32) -> Option<HWND> {
     Some(hwnd)
 }
 
-// ─── Non-Windows stub ─────────────────────────────────────────────────────────
-// Provides a no-op VideoColorLayer so the crate compiles on non-Windows targets.
 #[cfg(not(windows))]
 pub use self::stub::VideoColorLayer;
 

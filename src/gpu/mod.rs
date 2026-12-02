@@ -3,7 +3,7 @@ mod intel;
 mod amd;
 mod nvidia;
 mod manager;
-mod shader;
+pub mod shader;
 mod software;
 pub mod video;
 

@@ -1,6 +1,3 @@
-//! Optional filtered screenshot capture.
-//! Ctrl+Alt+F12 captures the desktop and applies the active profile to pixels
-//! before saving, so the result does not depend on display gamma/composition.
 use crate::effects::{
     grain_value, grade_rgb, spatial_enhance, vignette_factor, EffectProfile,
 };
@@ -29,7 +26,7 @@ const VK_F12: i32 = 0x7B;
 
 pub fn start_screenshot_worker(settings: Arc<Mutex<AppSettings>>) {
     thread::Builder::new()
-        .name("aether-screenshot".into())
+        .name("gamefilter-screenshot".into())
         .spawn(move || {
             let mut was_down = false;
             loop {
@@ -63,8 +60,7 @@ pub fn start_screenshot_worker(settings: Arc<Mutex<AppSettings>>) {
 }
 
 fn capture_filtered(profile: &EffectProfile) -> Result<(), String> {
-    // Capture the monitor currently containing the mouse cursor, which is
-    // normally the monitor where the game is being played.
+
     let mut cursor = Point { x: 0, y: 0 };
     if unsafe { GetCursorPos(&mut cursor) } == 0 {
         return Err("could not determine cursor monitor".into());
@@ -73,8 +69,6 @@ fn capture_filtered(profile: &EffectProfile) -> Result<(), String> {
         .map_err(|e| format!("find monitor: {e}"))?;
     let mut rgba = screen.capture().map_err(|e| format!("screen capture: {e}"))?;
 
-    // Snapshot the untouched image so the 3x3 neighbourhood is stable while
-    // we write enhanced pixels back.
     let width = rgba.width() as usize;
     let height = rgba.height() as usize;
     let src: Vec<[f32; 3]> = rgba
@@ -93,7 +87,6 @@ fn capture_filtered(profile: &EffectProfile) -> Result<(), String> {
         let x = i % width;
         let y = i / width;
 
-        // 3x3 neighbourhood (edge-clamped).
         let mut blur = [0.0f32; 3];
         let mut lmin = f32::INFINITY;
         let mut lmax = f32::NEG_INFINITY;
@@ -141,7 +134,7 @@ fn capture_filtered(profile: &EffectProfile) -> Result<(), String> {
     let mut folder = dirs_for_screenshots();
     std::fs::create_dir_all(&folder).map_err(|e| format!("create screenshot folder: {e}"))?;
     let stamp = chrono_stamp();
-    folder.push(format!("Aether_{stamp}.png"));
+    folder.push(format!("GameFilter_{stamp}.png"));
     rgba.save(&folder).map_err(|e| format!("save PNG: {e}"))?;
     info!("Filtered screenshot saved: {}", folder.display());
     Ok(())
@@ -149,15 +142,14 @@ fn capture_filtered(profile: &EffectProfile) -> Result<(), String> {
 
 fn dirs_for_screenshots() -> PathBuf {
     if let Some(pictures) = std::env::var_os("USERPROFILE") {
-        PathBuf::from(pictures).join("Pictures").join("Aether Filter")
+        PathBuf::from(pictures).join("Pictures").join("Game Filter")
     } else {
-        PathBuf::from("Aether Screenshots")
+        PathBuf::from("Game Filter Screenshots")
     }
 }
 
 fn chrono_stamp() -> String {
-    // No extra date/time dependency: use a collision-resistant monotonic-ish
-    // timestamp from SystemTime.
+
     let ticks = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()

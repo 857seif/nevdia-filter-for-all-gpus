@@ -1,24 +1,6 @@
-//! Software color layer — two complementary paths:
-//!
-//!  1. **Windows GDI Gamma Ramp** (`SetDeviceGammaRamp`)
-//!     Applies tone-curve changes: contrast, brightness, gamma, shadow lift,
-//!     and color-temperature white balance.  Works on the whole desktop.
-//!     Does NOT support saturation.
-//!
-//!  2. **Windows Magnification API** (`MagSetFullscreenColorEffect`)
-//!     Applies a 5×5 color matrix to the entire desktop composition layer.
-//!     Loaded at runtime from `Magnification.dll` — no import-lib needed,
-//!     so this compiles with TDM-GCC / MinGW without `-lMagnification`.
-//!
-//! Both paths are applied together so the final result includes:
-//!   - Vibrance / saturation (Magnification matrix)
-//!   - Contrast, brightness, gamma, shadow lift, temperature (GDI ramp)
-
-use crate::effects::{color_matrix_from_profile, EffectProfile};
+use crate::effects::{color_matrix_from_profile, tone_ramp, EffectProfile};
 use log::{info, warn};
 use std::ffi::c_void;
-
-// ─── GDI gamma ramp (user32 / gdi32 always present) ─────────────────────────
 
 #[link(name = "user32")]
 extern "system" {
@@ -28,13 +10,62 @@ extern "system" {
 #[link(name = "gdi32")]
 extern "system" {
     fn SetDeviceGammaRamp(hdc: *mut c_void, ramp: *const c_void) -> i32;
+    fn EnumDisplayDevicesW(
+        lpDevice: *const u16,
+        iDevNum: u32,
+        lpDisplayDevice: *mut DisplayDeviceW,
+        dwFlags: u32,
+    ) -> i32;
+    fn CreateDCW(
+        pwszDriver: *const u16,
+        pwszDevice: *const u16,
+        pszPort: *const u16,
+        pdm: *const c_void,
+    ) -> *mut c_void;
+    fn DeleteDC(hdc: *mut c_void) -> i32;
+}
+
+#[repr(C)]
+struct DisplayDeviceW {
+    cb: u32,
+    device_name: [u16; 32],
+    device_string: [u16; 128],
+    state_flags: u32,
+    device_id: [u16; 128],
+    device_key: [u16; 128],
+}
+
+const DISPLAY_DEVICE_ATTACHED_TO_DESKTOP: u32 = 0x1;
+
+fn attached_displays() -> Vec<[u16; 32]> {
+    let mut out = Vec::new();
+    let mut i = 0u32;
+    loop {
+        let mut dd = DisplayDeviceW {
+            cb: std::mem::size_of::<DisplayDeviceW>() as u32,
+            device_name: [0; 32],
+            device_string: [0; 128],
+            state_flags: 0,
+            device_id: [0; 128],
+            device_key: [0; 128],
+        };
+        let ok = unsafe { EnumDisplayDevicesW(std::ptr::null(), i, &mut dd, 0) };
+        if ok == 0 {
+            break;
+        }
+        if dd.state_flags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP != 0 {
+            out.push(dd.device_name);
+        }
+        i += 1;
+        if i > 64 {
+            break;
+        }
+    }
+    out
 }
 
 type GammaRamp = [[u16; 256]; 3];
 
-// ─── Magnification API — runtime-loaded (avoids -lMagnification) ─────────────
-
-/// 5×5 row-major color-effect matrix used by MagSetFullscreenColorEffect.
 #[repr(C)]
 struct MagColorEffect {
     transform: [f32; 25],
@@ -46,13 +77,12 @@ type FnMagSetFullscreenColorEffect =
     unsafe extern "system" fn(pEffect: *const MagColorEffect) -> i32;
 
 struct MagApi {
-    _lib:          *mut c_void,   // HMODULE — kept alive
+    _lib:          *mut c_void,
     initialize:    FnMagInitialize,
     uninitialize:  FnMagUninitialize,
     set_effect:    FnMagSetFullscreenColorEffect,
 }
 
-// SAFETY: We only call these from the same thread that owns SoftwareColorLayer.
 unsafe impl Send for MagApi {}
 unsafe impl Sync for MagApi {}
 
@@ -94,7 +124,6 @@ impl Drop for MagApi {
     }
 }
 
-/// Identity matrix — no color change.
 fn identity_matrix() -> MagColorEffect {
     MagColorEffect {
         transform: [
@@ -107,20 +136,17 @@ fn identity_matrix() -> MagColorEffect {
     }
 }
 
-// ─── Main struct ─────────────────────────────────────────────────────────────
-
 pub struct SoftwareColorLayer {
     gdi_available: bool,
-    mag:           Option<MagApi>,   // Some → Magnification is live
+    mag:           Option<MagApi>,
     original:      GammaRamp,
+
+    displays:      Vec<[u16; 32]>,
 }
 
 impl SoftwareColorLayer {
     pub fn new() -> Self {
-        // ── GDI init ──────────────────────────────────────────────────────
-        // The neutral baseline is always the *identity* ramp, never the
-        // ramp left behind by a previous instance that was force-killed.
-        // This guarantees that "clear" restores the Windows default look.
+
         let mut original = [[0u16; 256]; 3];
         for channel in &mut original {
             for (i, value) in channel.iter_mut().enumerate() {
@@ -132,7 +158,7 @@ impl SoftwareColorLayer {
             warn!("GDI GetDC failed — desktop gamma path unavailable");
             false
         } else {
-            // Probe support and immediately restore the neutral ramp.
+
             let ok =
                 unsafe { SetDeviceGammaRamp(hdc, original.as_ptr() as *const c_void) } != 0;
             if ok {
@@ -144,7 +170,6 @@ impl SoftwareColorLayer {
             ok
         };
 
-        // ── Magnification init ────────────────────────────────────────────
         let mag = match MagApi::load() {
             None => {
                 warn!("Magnification.dll not found — saturation path unavailable");
@@ -169,7 +194,11 @@ impl SoftwareColorLayer {
             },
         };
 
-        Self { gdi_available, mag, original }
+        let displays = attached_displays();
+        if displays.len() > 1 {
+            info!("Gamma ramp will be applied to {} displays", displays.len());
+        }
+        Self { gdi_available, mag, original, displays }
     }
 
     pub fn available(&self) -> bool {
@@ -203,29 +232,29 @@ impl SoftwareColorLayer {
 
     fn apply_gdi_tone(&self, profile: &EffectProfile) {
         if !self.gdi_available { return; }
-        let mut ramp = self.original;
 
-        let contrast   = (profile.contrast    as f32 / 100.0).clamp(0.5, 1.6);
-        let brightness = (profile.brightness  as f32 / 200.0).clamp(-0.30, 0.30);
-        let exponent   = (profile.gamma       as f32 / 100.0).clamp(0.70, 1.40);
-        let lift       = (profile.black_lift  as f32 / 1000.0).clamp(0.0, 0.04);
-        let temp_delta = ((6500.0 - profile.temperature as f32) / 6500.0).clamp(-0.35, 0.35);
-        let gains = [
-            (1.0 + temp_delta * 0.22_f32).clamp(0.90, 1.10),
-            1.0_f32,
-            (1.0 - temp_delta * 0.28_f32).clamp(0.88, 1.12),
-        ];
+        let ramp = tone_ramp(profile);
+        self.set_ramp_all(&ramp);
+    }
 
-        for channel in 0..3 {
-            for i in 0..256 {
-                let base = self.original[channel][i] as f32 / 65535.0;
-                let mut v = base.powf(exponent);
-                v = (v - 0.5) * contrast + 0.5;
-                v = (v + brightness + lift) * gains[channel];
-                ramp[channel][i] = (v.clamp(0.0, 1.0) * 65535.0).round() as u16;
+    fn set_ramp_all(&self, ramp: &GammaRamp) {
+        let mut done = false;
+        for name in &self.displays {
+            let hdc = unsafe {
+                CreateDCW(std::ptr::null(), name.as_ptr(), std::ptr::null(), std::ptr::null())
+            };
+            if hdc.is_null() {
+                continue;
+            }
+            let ok = unsafe { SetDeviceGammaRamp(hdc, ramp.as_ptr() as *const c_void) };
+            unsafe { DeleteDC(hdc) };
+            if ok != 0 {
+                done = true;
             }
         }
-        set_gamma_ramp(&ramp);
+        if !done {
+            set_gamma_ramp(ramp);
+        }
     }
 
     pub fn clear(&self) {
@@ -234,7 +263,8 @@ impl SoftwareColorLayer {
             unsafe { (api.set_effect)(&identity as *const MagColorEffect) };
         }
         if self.gdi_available {
-            set_gamma_ramp(&self.original);
+            let original = self.original;
+            self.set_ramp_all(&original);
         }
     }
 }

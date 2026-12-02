@@ -17,6 +17,7 @@ pub struct GpuManager {
     video_enabled: bool,
     shader_enabled: bool,
     last_profile: Option<EffectProfile>,
+    keepalive_ticks: u32,
 }
 
 impl GpuManager {
@@ -74,6 +75,7 @@ impl GpuManager {
             video_enabled: false,
             shader_enabled: false,
             last_profile: None,
+            keepalive_ticks: 0,
         }
     }
 
@@ -97,7 +99,6 @@ impl GpuManager {
         self.shader_enabled
     }
 
-    /// Video and shader overlays are mutually exclusive (both are topmost).
     pub fn set_video_enabled(&mut self, enabled: bool) {
         if self.video_enabled == enabled {
             return;
@@ -114,7 +115,6 @@ impl GpuManager {
         self.reapply_last();
     }
 
-    /// Enable the full-screen shader path (real sharpening / clarity / grain).
     pub fn set_shader_enabled(&mut self, enabled: bool) {
         if self.shader_enabled == enabled {
             return;
@@ -154,7 +154,7 @@ impl GpuManager {
 
     pub fn max_vibrance(&self) -> i32 {
         if self.controllers.is_empty() {
-            return 300; // software + shader/video can go high
+            return 300;
         }
         self.controllers
             .iter()
@@ -182,11 +182,6 @@ impl GpuManager {
         }
     }
 
-    /// Apply a full effect profile:
-    /// 1. Shader overlay (when enabled) — owns the whole grade, so GDI/Mag
-    ///    and native vibrance are neutralised to avoid double application.
-    /// 2. Native GPU vibrance + Magnification saturation + GDI tone curve.
-    /// 3. D3D11 Video Processor overlay (optional).
     pub fn apply_profile(&mut self, profile: &EffectProfile) {
         self.last_profile = Some(profile.clone());
 
@@ -199,24 +194,38 @@ impl GpuManager {
             return;
         }
 
-        // ── Native GPU vibrance ────────────────────────────────────────────
         if !self.controllers.is_empty() {
             for c in &mut self.controllers {
                 let _ = c.set_vibrance(profile.vibrance);
             }
         }
 
-        // ── Software layer ─────────────────────────────────────────────────
         let mut sw_profile = profile.clone();
         if !self.controllers.is_empty() {
-            sw_profile.vibrance = 100; // neutral — driver owns saturation
+            sw_profile.vibrance = 100;
             sw_profile.chroma_boost = 0;
         }
         self.software.apply(&sw_profile);
 
-        // ── D3D11 Video Processor ──────────────────────────────────────────
         if self.video_enabled && self.video.available() {
             self.video.apply(profile);
+        }
+    }
+
+    pub fn ensure_overlay(&mut self) {
+        if self.shader_enabled && self.shader.available() {
+            if let Some(p) = self.last_profile.clone() {
+                self.shader.apply(&p);
+            }
+            return;
+        }
+        self.keepalive_ticks = self.keepalive_ticks.wrapping_add(1);
+        if self.keepalive_ticks % 6 == 0 {
+            if let Some(p) = self.last_profile.clone() {
+                if p != EffectProfile::neutral() {
+                    self.apply_profile(&p);
+                }
+            }
         }
     }
 
@@ -224,7 +233,7 @@ impl GpuManager {
         self.software.clear();
         self.video.clear();
         self.shader.clear();
-        // Restore native GPU vibrance to neutral
+
         for c in &mut self.controllers {
             let _ = c.set_vibrance(100);
         }
