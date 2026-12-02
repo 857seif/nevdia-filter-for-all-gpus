@@ -6,7 +6,6 @@ mod presets;
 mod settings;
 mod screenshot;
 mod ui;
-
 use eframe::egui;
 use log::info;
 use std::sync::{Arc, Mutex};
