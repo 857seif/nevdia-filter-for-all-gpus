@@ -1,9 +1,8 @@
-//! Aether Filter — next-gen visual enhancement for games
-//! Vibrance • Sharpness • Contrast • Clarity • Temperature • Gamma
-
 mod effects;
 mod engine;
 mod gpu;
+mod hotkeys;
+mod presets;
 mod settings;
 mod screenshot;
 mod ui;
@@ -12,17 +11,15 @@ use eframe::egui;
 use log::info;
 use std::sync::{Arc, Mutex};
 
-use crate::engine::AetherEngine;
+use crate::engine::FilterEngine;
 use crate::gpu::GpuManager;
 use crate::settings::AppSettings;
-use crate::ui::AetherApp;
+use crate::ui::FilterApp;
 
 fn main() -> eframe::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-    info!("Aether Filter starting…");
+    info!("Game Filter v1 starting…");
 
-    // One-shot repair: `aether-filter.exe --restore-display` puts the desktop
-    // color settings back to the Windows default and exits.
     if std::env::args().any(|a| a == "--restore-display") {
         GpuManager::new().reset();
         info!("Display color settings restored to default.");
@@ -31,6 +28,7 @@ fn main() -> eframe::Result<()> {
 
     let settings = Arc::new(Mutex::new(AppSettings::load()));
     screenshot::start_screenshot_worker(Arc::clone(&settings));
+    hotkeys::start(Arc::clone(&settings));
     let gpu = Arc::new(Mutex::new(GpuManager::new()));
 
     {
@@ -45,13 +43,12 @@ fn main() -> eframe::Result<()> {
     {
         let s = settings.lock().unwrap();
         let mut g = gpu.lock().unwrap();
-        // Always start from a clean display state — a previous instance may
-        // have been killed before it could restore the gamma ramp.
+
         g.reset();
         g.set_remove_limits(s.remove_limits);
     }
 
-    let engine = Arc::new(Mutex::new(AetherEngine::new(
+    let engine = Arc::new(Mutex::new(FilterEngine::new(
         Arc::clone(&settings),
         Arc::clone(&gpu),
     )));
@@ -65,26 +62,25 @@ fn main() -> eframe::Result<()> {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([460.0, 640.0])
-            .with_min_inner_size([400.0, 520.0])
-            .with_title("Aether Filter")
+            .with_inner_size([940.0, 700.0])
+            .with_min_inner_size([820.0, 560.0])
+            .with_title("Game Filter")
+            .with_icon(egui::IconData {
+                rgba: include_bytes!("../assets/icon64.rgba").to_vec(),
+                width: 64,
+                height: 64,
+            })
             .with_resizable(true),
         ..Default::default()
     };
 
     eframe::run_native(
-        "Aether Filter",
+        "Game Filter",
         options,
         Box::new(move |cc| {
-            let mut style = (*cc.egui_ctx.style()).clone();
-            style.visuals = egui::Visuals::dark();
-            // Slightly purple accent for "Aether" brand
-            style.visuals.widgets.active.bg_fill = egui::Color32::from_rgb(90, 70, 160);
-            style.visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(70, 55, 130);
-            style.visuals.selection.bg_fill = egui::Color32::from_rgb(100, 80, 180);
-            cc.egui_ctx.set_style(style);
+            ui::apply_theme(&cc.egui_ctx);
 
-            Ok(Box::new(AetherApp::new(
+            Ok(Box::new(FilterApp::new(
                 Arc::clone(&settings),
                 Arc::clone(&gpu),
                 Arc::clone(&engine),
